@@ -420,6 +420,17 @@ export class GoogleSheetsService {
       'disease name': 'name',
       'name': 'name',
 
+      // Future Common / Alternative Names template fields
+      'common names': 'commonNames',
+      'common name': 'commonNames',
+      'alternative names': 'commonNames',
+      'alternative name': 'commonNames',
+      'synonyms': 'synonyms',
+      'synonym': 'synonyms',
+      'aliases': 'commonNames',
+      'alias': 'commonNames',
+      'other names': 'commonNames',
+
       // Category
       'category': 'category',
       'categories': 'category',

@@ -143,6 +143,20 @@ export class ValidationService {
     sanitized.name = rawName;
     sanitized.category = data.category ? cleanText(data.category) : 'General Rare Disease';
 
+    // Future template fields support: commonNames, alternativeNames, synonyms
+    if (data.commonNames || data.alternativeNames || data.aliases) {
+      const rawCn = data.commonNames || data.alternativeNames || data.aliases;
+      sanitized.commonNames = Array.isArray(rawCn)
+        ? rawCn.map(String).map((s: string) => s.trim()).filter(Boolean)
+        : String(rawCn).split(/[,;\n•|]+/).map((s: string) => s.trim()).filter(Boolean);
+    }
+    if (data.synonyms || data.medicalSynonyms) {
+      const rawSyn = data.synonyms || data.medicalSynonyms;
+      sanitized.synonyms = Array.isArray(rawSyn)
+        ? rawSyn.map(String).map((s: string) => s.trim()).filter(Boolean)
+        : String(rawSyn).split(/[,;\n•|]+/).map((s: string) => s.trim()).filter(Boolean);
+    }
+
     // RBM container
     sanitized.rbmBlocks = {};
     let hasRbm = false;

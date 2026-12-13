@@ -28,6 +28,7 @@ import {
   extractSourcesFromBlocks,
   extractResearchFromBlocks,
 } from '../rbm';
+import { createDiseaseNumberAllocator } from '../google-sheets/disease-number.util';
 
 const OVERVIEW_SECTION_FIELDS: Array<[RegExp, string]> = [
   [/^(?:overview|description|summary|what\s+is\s+.+)$/i, 'overview'],
@@ -664,22 +665,26 @@ export class ValidationService {
     console.log(`Transforming ${rawData?.length || 0} raw rows from Google Sheets...`);
     if (!Array.isArray(rawData)) return [];
 
-    return rawData
-      .filter(row => {
-        if (!row || typeof row !== 'object') return false;
-        const name = String(row.name || '').trim();
-        // Row MUST have a real, valid disease name (not empty, not dummy placeholder)
-        if (!name || /^disease\s*#?\s*\d+$/i.test(name)) return false;
-        return true;
-      })
-      .map((row, index) => {
-        const transformed: any = { ...row };
+    const validRows = rawData.filter(row => {
+      if (!row || typeof row !== 'object') return false;
+      const name = String(row.name || '').trim();
+      // Row MUST have a real, valid disease name (not empty, not dummy placeholder)
+      if (!name || /^disease\s*#?\s*\d+$/i.test(name)) return false;
+      return true;
+    });
 
-        if (!transformed.diseaseNumber && transformed.diseaseNumber !== 0) {
-          transformed.diseaseNumber = String(index + 1);
-        } else {
-          transformed.diseaseNumber = String(transformed.diseaseNumber).trim();
-        }
+    const diseaseNumberAllocator = createDiseaseNumberAllocator(
+      validRows.map(row => row.diseaseNumber),
+    );
+
+    return validRows.map(row => {
+      const transformed: any = { ...row };
+      const existingNumber =
+        transformed.diseaseNumber !== undefined && transformed.diseaseNumber !== null
+          ? String(transformed.diseaseNumber).trim()
+          : '';
+
+      transformed.diseaseNumber = existingNumber || diseaseNumberAllocator.next();
 
         transformed.name = String(transformed.name).trim();
 

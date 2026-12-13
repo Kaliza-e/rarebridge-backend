@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { google } from 'googleapis';
 import { formatSheetValue } from './sheet-format.util';
+import { createDiseaseNumberAllocator } from './disease-number.util';
 
 @Injectable()
 export class GoogleSheetsService {
@@ -144,24 +145,36 @@ export class GoogleSheetsService {
     const headers = values[0].map((header: string) => this.mapHeaderToField(header));
     const keyColumn = headers.indexOf('diseaseNumber');
     const nameColumn = headers.indexOf('name');
+    const docIdColumn = headers.indexOf('docId');
     if (keyColumn < 0) throw new Error('Sheet must contain a Disease Number column.');
 
     const sheetName = range.split('!')[0].replace(/^'|'$/g, '');
-    
-    // Index existing sheet rows by BOTH diseaseNumber AND normalized disease name
-    const existingByNumber = new Map<string, { rowIndex: number; rowValues: any[] }>();
-    const existingByName = new Map<string, { rowIndex: number; rowValues: any[] }>();
+
+    // Index existing sheet rows by docId, normalized disease name, and diseaseNumber,
+    // and initialize the dynamic Disease No. allocator from all existing records.
+    type IndexedRow = { rowIndex: number; rowValues: any[]; pendingInsertIndex?: number };
+    const existingByDocId = new Map<string, IndexedRow>();
+    const existingByNumber = new Map<string, IndexedRow>();
+    const existingByName = new Map<string, IndexedRow>();
+    const existingDiseaseNumbers: unknown[] = [];
 
     values.slice(1).forEach((rowValues: any[], index: number) => {
       const rowIndex = index + 2;
-      const numKey = String(rowValues[keyColumn] || '').trim().toLowerCase();
+      const rawNum = rowValues[keyColumn];
+      const numKey = String(rawNum || '').trim().toLowerCase();
       const nameVal = nameColumn >= 0 ? String(rowValues[nameColumn] || '') : '';
       const nameKey = nameVal ? this.normalizeDiseaseName(nameVal) : '';
+      const docIdKey = docIdColumn >= 0 ? String(rowValues[docIdColumn] || '').trim() : '';
 
-      const record = { rowIndex, rowValues };
+      existingDiseaseNumbers.push(rawNum);
+
+      const record: IndexedRow = { rowIndex, rowValues };
+      if (docIdKey) existingByDocId.set(docIdKey, record);
       if (numKey) existingByNumber.set(numKey, record);
       if (nameKey) existingByName.set(nameKey, record);
     });
+
+    const diseaseNumberAllocator = createDiseaseNumberAllocator(existingDiseaseNumbers);
 
     const updates: any[] = [];
     const inserts: any[][] = [];
@@ -169,23 +182,37 @@ export class GoogleSheetsService {
     let unchanged = 0;
 
     for (const row of rows) {
+      const docIdKey = row.docId ? String(row.docId).trim() : '';
       const numKey = String(row.diseaseNumber || '').trim().toLowerCase();
       const nameKey = row.name ? this.normalizeDiseaseName(row.name) : '';
 
-      // Match by exact normalized name FIRST
-      let existingMatch = nameKey ? existingByName.get(nameKey) : undefined;
-      if (!existingMatch && numKey && numKey !== '1') {
+      // Match existing records by docId first, then exact normalized name.
+      // Only fall back to diseaseNumber when the incoming row has no name,
+      // preventing newly parsed batches (e.g. starting at 1) from overwriting
+      // unrelated existing diseases or colliding on Disease No.
+      let existingMatch: IndexedRow | undefined =
+        (docIdKey ? existingByDocId.get(docIdKey) : undefined) ||
+        (nameKey ? existingByName.get(nameKey) : undefined);
+
+      if (!existingMatch && !nameKey && numKey) {
         existingMatch = existingByNumber.get(numKey);
       }
 
       if (existingMatch) {
-        // If match was by name but diseaseNumber existed in sheet, preserve sheet's diseaseNumber
-        if (nameColumn >= 0 && existingMatch.rowValues[keyColumn]) {
-          row.diseaseNumber = existingMatch.rowValues[keyColumn];
-        }
+        // Preserve the existing record's Disease No.; if empty in sheet, allocate next sequential number.
+        const existingNum = String(existingMatch.rowValues[keyColumn] || '').trim();
+        row.diseaseNumber = existingNum || diseaseNumberAllocator.next();
 
         const serialized = headers.map((header: string) => this.serializeSheetValue(row[header], header));
-        
+
+        // If this record was already queued as a new insert earlier in the same batch,
+        // update the pending insert row in place rather than issuing a sheet batchUpdate.
+        if (existingMatch.pendingInsertIndex !== undefined) {
+          inserts[existingMatch.pendingInsertIndex] = serialized;
+          existingMatch.rowValues = serialized;
+          continue;
+        }
+
         // Compare serialized values with existing row values
         let hasChanges = false;
         for (let i = 0; i < headers.length; i++) {
@@ -202,17 +229,28 @@ export class GoogleSheetsService {
             range: `'${sheetName}'!A${existingMatch.rowIndex}:${this.columnName(headers.length)}${existingMatch.rowIndex}`,
             values: [serialized],
           });
+          existingMatch.rowValues = serialized;
           updated++;
         } else {
           unchanged++;
         }
       } else {
+        // Dynamically assign the next sequential Disease No. continuing from the highest existing index.
+        const assignedNumber = diseaseNumberAllocator.next();
+        row.diseaseNumber = assignedNumber;
+
         const serialized = headers.map((header: string) => this.serializeSheetValue(row[header], header));
+        const pendingInsertIndex = inserts.length;
         inserts.push(serialized);
-        
+
         // Add to in-memory lookup so duplicate rows in the same import batch don't double insert
-        const newRecord = { rowIndex: values.length + inserts.length, rowValues: serialized };
-        if (numKey) existingByNumber.set(numKey, newRecord);
+        const newRecord: IndexedRow = {
+          rowIndex: values.length + inserts.length,
+          rowValues: serialized,
+          pendingInsertIndex,
+        };
+        if (docIdKey) existingByDocId.set(docIdKey, newRecord);
+        existingByNumber.set(assignedNumber.toLowerCase(), newRecord);
         if (nameKey) existingByName.set(nameKey, newRecord);
       }
     }

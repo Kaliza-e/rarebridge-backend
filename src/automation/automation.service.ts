@@ -4,7 +4,6 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { GoogleSheetsService } from '../google-sheets/google-sheets.service';
 import { ValidationService } from '../validation/validation.service';
-import { createStableDiseaseNumber } from './document-parser.util';
 import { parseGoogleDocJson, parseDocxFile } from './text-docs-parser.service';
 import { serializeRbm } from '../rbm/rbm.serializer';
 
@@ -259,12 +258,12 @@ export class AutomationService implements OnModuleInit {
             continue;
           }
 
-          if (!validation.sanitized.diseaseNumber) {
-            validation.sanitized.diseaseNumber = createStableDiseaseNumber(file.id);
-          }
+          // Leave diseaseNumber unassigned for new documents so upsertDiseaseRows
+          // dynamically continues sequential numbering from the highest existing
+          // Disease No. in Google Sheets (while preserving existing IDs on update).
           const sheetRecord = {
             ...rawRecord,
-            diseaseNumber: validation.sanitized.diseaseNumber,
+            diseaseNumber: validation.sanitized.diseaseNumber || '',
           };
           rows.push(sheetRecord);
           report.successful++;
